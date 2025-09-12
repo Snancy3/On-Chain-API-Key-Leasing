@@ -217,3 +217,70 @@
     (ok true)
   )
 )
+
+
+(define-constant ERR-INVALID-RATING (err u107))
+(define-constant ERR-ALREADY-RATED (err u108))
+(define-constant ERR-LEASE-STILL-ACTIVE (err u109))
+(define-constant MIN-RATING u1)
+(define-constant MAX-RATING u5)
+
+(define-map lease-ratings
+  { lease-id: uint }
+  { rating: uint, feedback-hash: (optional (buff 32)), rated-at: uint }
+)
+
+(define-map lessor-reputation
+  { lessor: principal }
+  { total-rating-sum: uint, total-reviews: uint, last-updated: uint }
+)
+
+(define-read-only (get-lease-rating (lease-id uint))
+  (map-get? lease-ratings { lease-id: lease-id })
+)
+
+(define-read-only (get-lessor-reputation (lessor principal))
+  (map-get? lessor-reputation { lessor: lessor })
+)
+
+(define-read-only (get-lessor-average-rating (lessor principal))
+  (match (map-get? lessor-reputation { lessor: lessor })
+    reputation-data
+    (if (> (get total-reviews reputation-data) u0)
+      (some (/ (get total-rating-sum reputation-data) (get total-reviews reputation-data)))
+      none
+    )
+    none
+  )
+)
+
+(define-public (rate-lease (lease-id uint) (rating uint) (feedback-hash (optional (buff 32))))
+  (let
+    (
+      (lease-info (unwrap! (map-get? lease-data { lease-id: lease-id }) ERR-LEASE-NOT-FOUND))
+      (lessor (get lessor lease-info))
+      (current-reputation (default-to { total-rating-sum: u0, total-reviews: u0, last-updated: u0 }
+                          (map-get? lessor-reputation { lessor: lessor })))
+    )
+    (asserts! (is-eq (some tx-sender) (get lessee lease-info)) ERR-NOT-AUTHORIZED)
+    (asserts! (and (>= rating MIN-RATING) (<= rating MAX-RATING)) ERR-INVALID-RATING)
+    (asserts! (not (is-lease-valid lease-id)) ERR-LEASE-STILL-ACTIVE)
+    (asserts! (is-none (map-get? lease-ratings { lease-id: lease-id })) ERR-ALREADY-RATED)
+
+    (map-set lease-ratings
+      { lease-id: lease-id }
+      { rating: rating, feedback-hash: feedback-hash, rated-at: stacks-block-height }
+    )
+
+    (map-set lessor-reputation
+      { lessor: lessor }
+      {
+        total-rating-sum: (+ (get total-rating-sum current-reputation) rating),
+        total-reviews: (+ (get total-reviews current-reputation) u1),
+        last-updated: stacks-block-height
+      }
+    )
+
+    (ok true)
+  )
+)
