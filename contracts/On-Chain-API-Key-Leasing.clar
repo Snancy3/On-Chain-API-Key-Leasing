@@ -284,3 +284,76 @@
     (ok true)
   )
 )
+
+(define-constant ERR-CANNOT-EXTEND (err u110))
+(define-constant ERR-EXTENSION-TOO-LONG (err u111))
+
+(define-constant LOYALTY-TIER-1-REQUESTS u50)
+(define-constant LOYALTY-TIER-2-REQUESTS u200)
+(define-constant LOYALTY-TIER-1-DISCOUNT u5)
+(define-constant LOYALTY-TIER-2-DISCOUNT u15)
+(define-constant MAX-DISCOUNT u20)
+
+(define-map extension-history
+  { lease-id: uint }
+  { extensions-count: uint, total-blocks-extended: uint }
+)
+
+(define-read-only (get-extension-history (lease-id uint))
+  (map-get? extension-history { lease-id: lease-id })
+)
+
+(define-read-only (calculate-loyalty-discount (lease-id uint))
+  (let
+    (
+      (usage (default-to { requests-made: u0, last-request-block: u0 }
+              (map-get? api-usage { lease-id: lease-id })))
+      (requests (get requests-made usage))
+    )
+    (if (>= requests LOYALTY-TIER-2-REQUESTS)
+      LOYALTY-TIER-2-DISCOUNT
+      (if (>= requests LOYALTY-TIER-1-REQUESTS)
+        LOYALTY-TIER-1-DISCOUNT
+        u0
+      )
+    )
+  )
+)
+
+(define-public (extend-lease (lease-id uint) (additional-blocks uint))
+  (let
+    (
+      (lease-info (unwrap! (map-get? lease-data { lease-id: lease-id }) ERR-LEASE-NOT-FOUND))
+      (current-end (unwrap! (get end-block lease-info) ERR-CANNOT-EXTEND))
+      (new-end (+ current-end additional-blocks))
+      (total-duration (- new-end (unwrap-panic (get start-block lease-info))))
+      (base-cost (* (get price-per-block lease-info) additional-blocks))
+      (discount-percentage (calculate-loyalty-discount lease-id))
+      (discount-amount (/ (* base-cost discount-percentage) u100))
+      (final-cost (- base-cost discount-amount))
+      (ext-history (default-to { extensions-count: u0, total-blocks-extended: u0 }
+                    (map-get? extension-history { lease-id: lease-id })))
+    )
+    (asserts! (is-eq (some tx-sender) (get lessee lease-info)) ERR-NOT-AUTHORIZED)
+    (asserts! (get active lease-info) ERR-CANNOT-EXTEND)
+    (asserts! (> current-end stacks-block-height) ERR-LEASE-EXPIRED)
+    (asserts! (<= total-duration (get max-duration lease-info)) ERR-EXTENSION-TOO-LONG)
+    
+    (try! (stx-transfer? final-cost tx-sender (get lessor lease-info)))
+    
+    (map-set lease-data
+      { lease-id: lease-id }
+      (merge lease-info { end-block: (some new-end) })
+    )
+    
+    (map-set extension-history
+      { lease-id: lease-id }
+      {
+        extensions-count: (+ (get extensions-count ext-history) u1),
+        total-blocks-extended: (+ (get total-blocks-extended ext-history) additional-blocks)
+      }
+    )
+    
+    (ok { cost-paid: final-cost, discount-applied: discount-amount })
+  )
+)
