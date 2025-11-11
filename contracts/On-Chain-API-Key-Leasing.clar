@@ -357,3 +357,76 @@
     (ok { cost-paid: final-cost, discount-applied: discount-amount })
   )
 )
+
+(define-constant ERR-INVALID-SHARE (err u112))
+(define-constant ERR-TOO-MANY-PARTNERS (err u113))
+(define-constant ERR-SHARE-OVERFLOW (err u114))
+(define-constant MAX-PARTNERS u3)
+(define-constant MAX-TOTAL-SHARE u40)
+
+(define-map revenue-partners
+  { lease-id: uint, partner: principal }
+  { share-percentage: uint }
+)
+
+(define-map lease-partner-count
+  { lease-id: uint }
+  { count: uint }
+)
+
+(define-read-only (get-partner-share (lease-id uint) (partner principal))
+  (map-get? revenue-partners { lease-id: lease-id, partner: partner })
+)
+
+(define-read-only (get-partner-count (lease-id uint))
+  (default-to { count: u0 } (map-get? lease-partner-count { lease-id: lease-id }))
+)
+
+(define-public (configure-revenue-partner (lease-id uint) (partner principal) (share-percentage uint))
+  (let
+    (
+      (lease-info (unwrap! (map-get? lease-data { lease-id: lease-id }) ERR-LEASE-NOT-FOUND))
+      (current-count (get count (get-partner-count lease-id)))
+      (is-new-partner (is-none (get-partner-share lease-id partner)))
+    )
+    (asserts! (is-eq tx-sender (get lessor lease-info)) ERR-NOT-AUTHORIZED)
+    (asserts! (not (get active lease-info)) ERR-LEASE-ALREADY-ACTIVE)
+    (asserts! (and (> share-percentage u0) (<= share-percentage MAX-TOTAL-SHARE)) ERR-INVALID-SHARE)
+    (asserts! (or (not is-new-partner) (< current-count MAX-PARTNERS)) ERR-TOO-MANY-PARTNERS)
+    
+    (map-set revenue-partners
+      { lease-id: lease-id, partner: partner }
+      { share-percentage: share-percentage }
+    )
+    
+    (if is-new-partner
+      (map-set lease-partner-count
+        { lease-id: lease-id }
+        { count: (+ current-count u1) }
+      )
+      true
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (remove-revenue-partner (lease-id uint) (partner principal))
+  (let
+    (
+      (lease-info (unwrap! (map-get? lease-data { lease-id: lease-id }) ERR-LEASE-NOT-FOUND))
+      (current-count (get count (get-partner-count lease-id)))
+    )
+    (asserts! (is-eq tx-sender (get lessor lease-info)) ERR-NOT-AUTHORIZED)
+    (asserts! (not (get active lease-info)) ERR-LEASE-ALREADY-ACTIVE)
+    (asserts! (is-some (get-partner-share lease-id partner)) ERR-LEASE-NOT-FOUND)
+    
+    (map-delete revenue-partners { lease-id: lease-id, partner: partner })
+    (map-set lease-partner-count
+      { lease-id: lease-id }
+      { count: (- current-count u1) }
+    )
+    
+    (ok true)
+  )
+)
